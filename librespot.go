@@ -330,7 +330,8 @@ func (s *spot) start(ctx context.Context) error {
 		alive, last := s.running, s.lastErr
 		s.mu.Unlock()
 		if !alive {
-			if strings.Contains(last, "Bad credentials") { // Spotify won't take the plugin's sign-in for playing
+			if strings.Contains(last, "Bad credentials") || strings.Contains(last, "INVALID_CREDENTIALS") ||
+				strings.Contains(last, "Login request was denied") { // Spotify won't take the plugin's sign-in for playing
 				s.mu.Lock()
 				s.needLogin = true
 				s.mu.Unlock()
