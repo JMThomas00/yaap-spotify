@@ -46,6 +46,81 @@ type spot struct {
 	cur      *song  // the song being streamed to the station
 	sock     string // librespot's events come back through this socket
 	deviceID string
+	// librespot's own sign-in (when Spotify won't take the plugin's for playing): Spotify's official app id, once;
+	// librespot remembers it (credentials.json in its cache).
+	needLogin bool
+	login     *exec.Cmd
+}
+
+func (s *spot) cacheDir() string { return filepath.Join(s.dataDir, "librespot") }
+
+// remembered: librespot has saved credentials from an earlier sign-in.
+func (s *spot) remembered() bool {
+	_, err := os.Stat(filepath.Join(s.cacheDir(), "credentials.json"))
+	return err == nil
+}
+
+// beginLogin starts librespot's own sign-in (sound thrown away: it only signs in) and returns the address to open.
+// When the sign-in is done, librespot saves it and this process is stopped; the real one starts from the saved one.
+func (s *spot) beginLogin() (string, error) {
+	bin, err := exec.LookPath("librespot")
+	if err != nil {
+		return "", errors.New("librespot isn't installed (on Arch: sudo pacman -S librespot)")
+	}
+	s.mu.Lock()
+	if s.login != nil && s.login.Process != nil {
+		_ = s.login.Process.Kill()
+	}
+	s.mu.Unlock()
+	_ = os.MkdirAll(s.cacheDir(), 0o700)
+	cmd := exec.Command(bin, "--name", DeviceName+" (signing in)", "--backend", "pipe", "--device", os.DevNull,
+		"--enable-oauth", "--oauth-port", "5588", "--cache", s.cacheDir(), "--disable-discovery")
+	cmd.Env = append(os.Environ(), "BROWSER=true") // YAAP opens the address itself
+	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGTERM}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return "", err
+	}
+	if err := cmd.Start(); err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	s.login = cmd
+	s.mu.Unlock()
+	found := make(chan string, 1)
+	go func() {
+		sc := bufio.NewScanner(out)
+		for sc.Scan() {
+			if u, ok := strings.CutPrefix(strings.TrimSpace(sc.Text()), "Browse to: "); ok {
+				found <- u
+				break
+			}
+		}
+		_, _ = io.Copy(io.Discard, out)
+	}()
+	go func() { // signed in: librespot saved it; this one's job is done
+		for i := 0; i < 600; i++ {
+			if s.remembered() {
+				time.Sleep(500 * time.Millisecond)
+				_ = cmd.Process.Kill()
+				s.mu.Lock()
+				s.needLogin = false
+				s.mu.Unlock()
+				sdk.Status("Playing in YAAP (librespot) · signed in")
+				return
+			}
+			time.Sleep(time.Second)
+		}
+		_ = cmd.Process.Kill()
+	}()
+	go func() { _ = cmd.Wait() }()
+	select {
+	case u := <-found:
+		return u, nil
+	case <-time.After(15 * time.Second):
+		_ = cmd.Process.Kill()
+		return "", errors.New("librespot didn't offer a sign-in address")
+	}
 }
 
 // song is one song's sound on its way to the station.
@@ -188,16 +263,22 @@ func (s *spot) start(ctx context.Context) error {
 	if err != nil {
 		return errors.New("librespot isn't installed (on Arch: sudo pacman -S librespot)")
 	}
-	tok, err := s.p.c.access()
-	if err != nil {
-		return err
-	}
 	self, _ := os.Executable()
-	cache := filepath.Join(s.dataDir, "librespot")
+	cache := s.cacheDir()
 	_ = os.MkdirAll(cache, 0o700)
 	args := []string{"--name", DeviceName, "--device-type", "computer", "--backend", "pipe", "--format", "S16",
 		"--bitrate", "320", "--autoplay", "off", "--disable-discovery", "--initial-volume", "100", "--volume-ctrl", "fixed",
-		"--enable-volume-normalisation", "--cache", cache, "--onevent", self, "--access-token", tok}
+		"--enable-volume-normalisation", "--cache", cache, "--onevent", self}
+	if !s.remembered() { // first time: try the plugin's own sign-in (it asks for the streaming permission)
+		if s.needLogin {
+			return errors.New("playing in YAAP needs one more sign-in: Settings → Plugins → Spotify → Sign in")
+		}
+		tok, err := s.p.c.access()
+		if err != nil {
+			return err
+		}
+		args = append(args, "--access-token", tok)
+	}
 	cmd := exec.Command(bin, args...)
 	cmd.Env = append(os.Environ(), "YAAP_SPOTIFY_SOCK="+s.sock)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGTERM}
@@ -249,6 +330,14 @@ func (s *spot) start(ctx context.Context) error {
 		alive, last := s.running, s.lastErr
 		s.mu.Unlock()
 		if !alive {
+			if strings.Contains(last, "Bad credentials") { // Spotify won't take the plugin's sign-in for playing
+				s.mu.Lock()
+				s.needLogin = true
+				s.mu.Unlock()
+				_ = os.Remove(filepath.Join(s.cacheDir(), "credentials.json"))
+				sdk.Status("Playing in YAAP needs one more sign-in (librespot's): Sign in below")
+				return errors.New("playing in YAAP needs one more sign-in: Settings → Plugins → Spotify → Sign in")
+			}
 			return fmt.Errorf("librespot stopped: %s", orStr(last, "see the plugin's log"))
 		}
 		time.Sleep(time.Second)

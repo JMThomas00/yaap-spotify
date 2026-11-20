@@ -96,6 +96,13 @@ func (p *plugin) sayWho() {
 func (p *plugin) auth(ctx context.Context, action string) (sdk.AuthStatus, error) {
 	switch action {
 	case "begin":
+		if p.sp != nil && p.c.tok != nil && p.sp.needLogin && !p.sp.remembered() { // step two: librespot's own
+			u, err := p.sp.beginLogin()
+			if err != nil {
+				return sdk.AuthStatus{}, err
+			}
+			return sdk.AuthStatus{URL: u, Message: "One more approval, for playing in YAAP (librespot signs in once and remembers it)."}, nil
+		}
 		u, err := p.c.begin()
 		if err != nil {
 			return sdk.AuthStatus{}, err
@@ -127,6 +134,17 @@ func (p *plugin) auth(ctx context.Context, action string) (sdk.AuthStatus, error
 	who := orStr(me.Name, me.ID)
 	if me.Product != "" && me.Product != "premium" {
 		who += " (" + me.Product + ": playing needs Premium)"
+	}
+	if p.sp != nil {
+		p.sp.mu.Lock()
+		need := p.sp.needLogin && !p.sp.remembered()
+		p.sp.mu.Unlock()
+		if need { // signed in for searching, but librespot needs its own approval to play
+			return sdk.AuthStatus{Who: who, Message: "Signed in as " + who + "; playing in YAAP needs one more approval: Sign in"}, nil
+		}
+		if !strings.Contains(p.c.tok.Scope, "streaming") && !p.sp.remembered() {
+			return sdk.AuthStatus{Who: who, Message: "Sign in again: playing in YAAP needs the streaming permission"}, nil
+		}
 	}
 	return sdk.AuthStatus{SignedIn: true, Who: who}, nil
 }
