@@ -109,6 +109,17 @@ func (p *plugin) browse(ctx context.Context, r sdk.BrowseRequest) (sdk.Page, err
 	switch kind {
 	case "", "home":
 		return p.home(ctx)
+	case "library": // the sidebar: your library, then your playlists
+		lib := sdk.Section{ID: "library", Title: "Library", Items: []sdk.Item{
+			{Kind: "folder", Title: "Home", Open: "home"}, {Kind: "folder", Title: "Liked songs", Open: "liked"},
+			{Kind: "folder", Title: "Albums", Open: "albums"}, {Kind: "folder", Title: "Artists", Open: "artists"},
+			{Kind: "folder", Title: "Podcasts", Open: "shows"}, {Kind: "folder", Title: "New episodes", Open: "episodes"},
+			{Kind: "folder", Title: "Recently played", Open: "recent"}}}
+		page := sdk.Page{Title: "Spotify", Sections: []sdk.Section{lib}}
+		if pl, err := p.browse(ctx, sdk.BrowseRequest{Path: "playlists"}); err == nil && len(pl.Sections) > 0 {
+			page.Sections = append(page.Sections, pl.Sections[0])
+		}
+		return page, nil
 	case "search":
 		return p.searchPage(ctx, r.Query, r.Page)
 	case "liked":
