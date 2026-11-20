@@ -1,7 +1,7 @@
 [plugin]
 id = "spotify"
 name = "Spotify"
-version = "0.1.0"
+version = "0.2.0"
 description = "Your Spotify (Premium) on the station: search it and your liked songs in the library browser; songs play in the Spotify app on this computer, with the DJ between them."
 kind = "player"
 entry = "yaap-spotify"
@@ -24,14 +24,22 @@ default = "http://127.0.0.1:43827/spotify/callback"
 note = "must be one of your app's Redirect URIs, exactly"
 
 [[settings]]
+key = "plays"
+label = "Plays"
+type = "choice"
+options = ["yaap=In YAAP (librespot): no Spotify app, through the station's own sound", "device=On a Spotify device (your phone, a speaker, the Spotify app)"]
+default = "yaap"
+note = "in YAAP: the station's volume, EQ, visualizer and speakers; needs librespot installed"
+
+[[settings]]
 key = "device"
 label = "Plays on"
 type = "text"
 default = ""
-note = "a Spotify Connect device's name; empty: the Spotify app on this computer"
+note = "for On a Spotify device: its name as Spotify shows it (your phone…); empty: the Spotify app here"
 
 [[settings]]
 key = "open_app"
 label = "Open the Spotify app when it isn't running"
 type = "toggle"
-default = "on"
+default = "off"

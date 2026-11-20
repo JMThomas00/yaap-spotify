@@ -21,6 +21,8 @@ import (
 
 type plugin struct {
 	c        *client
+	sp       *spot  // librespot: Spotify played in YAAP
+	mode     string // "yaap" (librespot) or "device" (a phone, a speaker, the Spotify app) when it started
 	mu       sync.Mutex
 	settings map[string]string
 	playing  string             // the track the station handed over, while it plays
@@ -28,19 +30,41 @@ type plugin struct {
 }
 
 func main() {
+	if os.Getenv("PLAYER_EVENT") != "" { // run by librespot (--onevent): pass the event on
+		eventMain()
+		return
+	}
 	p := &plugin{settings: map[string]string{}}
 	sdk.Serve(sdk.Plugin{
 		Hello: func(ctx context.Context, h sdk.Hello) (sdk.Welcome, error) {
 			p.c = newClient(h.DataDir)
 			p.apply(h.Settings)
+			p.mode = orStr(h.Settings["plays"], "yaap")
+			provides := []string{"search", "player", "auth"}
+			if p.mode == "yaap" { // songs are resolved to their sound (librespot) and played by the station itself
+				p.sp = newSpot(p, h.DataDir)
+				if err := p.sp.serve(); err != nil {
+					return sdk.Welcome{}, err
+				}
+				provides = append(provides, "resolve")
+			}
 			go p.sayWho()
-			return sdk.Welcome{Protocol: sdk.Protocol, Provides: []string{"search", "player", "auth"},
+			return sdk.Welcome{Protocol: sdk.Protocol, Provides: provides,
 				Sources: []sdk.Source{{ID: "search", Name: "Spotify"}, {ID: "liked", Name: "Liked songs"}}}, nil
 		},
-		Settings: func(ctx context.Context, s map[string]string) error { p.apply(s); go p.sayWho(); return nil },
-		Search:   p.search,
-		Player:   p.player,
-		Auth:     p.auth,
+		Settings: func(ctx context.Context, s map[string]string) error {
+			p.apply(s)
+			if orStr(s["plays"], "yaap") != p.mode { // the other way of playing: start again (the station restarts it)
+				go func() { time.Sleep(300 * time.Millisecond); os.Exit(0) }()
+				return nil
+			}
+			go p.sayWho()
+			return nil
+		},
+		Search:  p.search,
+		Resolve: p.resolve,
+		Player:  p.player,
+		Auth:    p.auth,
 	})
 }
 
@@ -191,6 +215,41 @@ func (p *plugin) search(ctx context.Context, q sdk.SearchRequest) ([]sdk.Item, e
 		out = append(out, t.item())
 	}
 	return out, nil
+}
+
+// resolve: a Spotify song as the station's own sound (librespot), at an address opened only when it's on.
+func (p *plugin) resolve(ctx context.Context, r sdk.ResolveRequest) (sdk.Playable, error) {
+	if p.sp == nil {
+		return sdk.Playable{}, errors.New("Spotify plays on a device (this plugin's settings), not in YAAP")
+	}
+	if r.Keep {
+		return sdk.Playable{}, errors.New("Spotify songs can't be downloaded")
+	}
+	kind, id, ok := strings.Cut(strings.TrimPrefix(r.ID, "spotify:"), ":")
+	if !ok || (kind != "track" && kind != "episode") {
+		return sdk.Playable{}, errors.New("not a Spotify track or episode")
+	}
+	it := sdk.Item{ID: r.ID, Kind: kind}
+	if kind == "track" {
+		var t track
+		if err := p.c.api(ctx, "GET", "/tracks/"+id, nil, &t); err != nil {
+			return sdk.Playable{}, err
+		}
+		it = t.item()
+	} else {
+		var e struct {
+			Name     string `json:"name"`
+			Duration int    `json:"duration_ms"`
+			Show     struct {
+				Name string `json:"name"`
+			} `json:"show"`
+		}
+		if err := p.c.api(ctx, "GET", "/episodes/"+id, nil, &e); err != nil {
+			return sdk.Playable{}, err
+		}
+		it = sdk.Item{ID: r.ID, Kind: "episode", Title: e.Name, Artist: e.Show.Name, Duration: float64(e.Duration) / 1000}
+	}
+	return sdk.Playable{URL: p.sp.base + "/play/" + url.PathEscape(r.ID), Format: RawFormat, Item: it}, nil
 }
 
 // ---------- playing ----------
