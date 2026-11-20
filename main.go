@@ -40,7 +40,7 @@ func main() {
 			p.c = newClient(h.DataDir)
 			p.apply(h.Settings)
 			p.mode = orStr(h.Settings["plays"], "yaap")
-			provides := []string{"search", "player", "auth"}
+			provides := []string{"search", "player", "auth", "browse"}
 			if p.mode == "yaap" { // songs are resolved to their sound (librespot) and played by the station itself
 				p.sp = newSpot(p, h.DataDir)
 				if err := p.sp.serve(); err != nil {
