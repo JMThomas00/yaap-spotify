@@ -158,6 +158,7 @@ type track struct {
 		Name string `json:"name"`
 	} `json:"artists"`
 	Album struct {
+		URI     string  `json:"uri"`
 		Name    string  `json:"name"`
 		Release string  `json:"release_date"`
 		Images  []image `json:"images"`
@@ -165,6 +166,7 @@ type track struct {
 }
 
 func (t track) item() sdk.Item {
+	remember(t.URI, t.Album.URI)
 	var a []string
 	for _, x := range t.Artists {
 		a = append(a, x.Name)

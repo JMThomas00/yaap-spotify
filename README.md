@@ -24,5 +24,12 @@ used: the sign-in is PKCE, and the token stays in the plugin's data folder (only
 
 For your own listening: Spotify's Developer Terms are yours to accept with your app.
 
+## Playing in YAAP (librespot 0.8.0)
+
+Since 2026-11-17 librespot 0.8.0 refuses songs that Spotify's Web API sends it one at a time ("Restriction
+violated"; fixed in librespot PR #1870, not yet released). So the plugin plays each song as "its album (or show),
+starting at this song", and cuts the sound at the song's length, since the album would play on. When the album
+isn't known, it plays the song alone, as before.
+
 ## Building
 `./release.sh` builds the zips into `dist/`; `./release.sh publish` makes the GitHub release.

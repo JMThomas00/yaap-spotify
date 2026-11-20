@@ -211,3 +211,46 @@ func TestQualifier(t *testing.T) {
 		}
 	}
 }
+
+// librespot 0.8.0 refuses bare-uri plays: a song is played from its album, and cut at its length (the album plays on).
+func TestPlayFromTheAlbumAndCutAtTheEnd(t *testing.T) {
+	var tr track
+	if err := json.Unmarshal([]byte(`{"uri": "spotify:track:1", "name": "Teardrop", "album": {"uri": "spotify:album:M", "name": "Mezzanine"}}`), &tr); err != nil {
+		t.Fatal(err)
+	}
+	tr.item()
+	p := &plugin{settings: map[string]string{}}
+	p.c = newClient(t.TempDir())
+	s := newSpot(p, t.TempDir())
+	if c := s.contextOf(context.Background(), "spotify:track:1"); c != "spotify:album:M" {
+		t.Fatalf("the album it was listed on: %q", c)
+	}
+	b, _ := json.Marshal(playBody("spotify:track:1", "spotify:album:M"))
+	if string(b) != `{"context_uri":"spotify:album:M","offset":{"uri":"spotify:track:1"}}` {
+		t.Errorf("play the album from the song: %s", b)
+	}
+	if b, _ := json.Marshal(playBody("spotify:track:9", "")); string(b) != `{"uris":["spotify:track:9"]}` {
+		t.Errorf("no album known: the song alone: %s", b)
+	}
+	sg := &song{uri: "spotify:track:1", wake: make(chan struct{}, 1)}
+	s.cur = sg
+	s.event(map[string]string{"PLAYER_EVENT": "playing", "URI": "spotify:track:1", "DURATION_MS": "10"})
+	want := int64(10 * bytesPerMs)
+	r, w := net.Pipe()
+	go s.pump(r)
+	chunk := make([]byte, 700)
+	for i := 0; i < 4; i++ { // 2800 bytes: the song is 1764, then the album's next one
+		w.Write(chunk)
+	}
+	w.Close()
+	time.Sleep(50 * time.Millisecond)
+	sg.mu.Lock()
+	defer sg.mu.Unlock()
+	got := int64(0)
+	for _, c := range sg.chunks {
+		got += int64(len(c))
+	}
+	if got != want || !sg.ended {
+		t.Errorf("cut at its length: %d bytes of %d, ended %v", got, want, sg.ended)
+	}
+}

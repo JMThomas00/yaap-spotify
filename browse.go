@@ -86,6 +86,9 @@ type episode struct {
 }
 
 func (e episode) item(showName string) sdk.Item {
+	if e.Show != nil && e.Show.ID != "" {
+		remember("spotify:episode:"+e.ID, "spotify:show:"+e.Show.ID)
+	}
 	it := sdk.Item{ID: "spotify:episode:" + e.ID, Kind: "episode", Title: e.Name, Artist: showName,
 		Duration: float64(e.Duration) / 1000, Art: art(e.Images)}
 	if e.Release != "" {
@@ -476,7 +479,7 @@ func (p *plugin) album(ctx context.Context, id string, off int) (sdk.Page, error
 		tracks = append(tracks, more.Items...)
 	}
 	for _, t := range tracks {
-		t.Album.Name, t.Album.Images, t.Album.Release = a.Name, a.Images, a.Release
+		t.Album.URI, t.Album.Name, t.Album.Images, t.Album.Release = "spotify:album:"+id, a.Name, a.Images, a.Release
 		sec.Items = append(sec.Items, t.item())
 	}
 	return sdk.Page{Title: a.Name, Subtitle: strings.TrimSpace(head.Artist + " · " + head.Year + " · " + fmt.Sprintf("%d songs", a.Tracks.Total)),
@@ -546,6 +549,7 @@ func (p *plugin) showPage(ctx context.Context, id string, off int) (sdk.Page, er
 	sec := sdk.Section{ID: "episodes", Title: "Episodes", Total: res.Total, More: res.Next != ""}
 	for _, e := range res.Items {
 		if e != nil {
+			remember("spotify:episode:"+e.ID, "spotify:show:"+id)
 			sec.Items = append(sec.Items, e.item(s.Name))
 		}
 	}
@@ -617,6 +621,7 @@ func (p *plugin) newEpisodes(ctx context.Context) ([]sdk.Item, error) {
 			mu.Lock()
 			for _, e := range res.Items {
 				if e != nil {
+					remember("spotify:episode:"+e.ID, "spotify:show:"+s.ID)
 					it := e.item(s.Name)
 					if it.Art == "" {
 						it.Art = art(s.Images)

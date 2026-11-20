@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -131,7 +132,56 @@ type song struct {
 	ended   bool // librespot said it's over (more sound may still be waiting in chunks)
 	gone    bool // the station hung up (skipped)
 	started bool
+	limit   int64 // its length in bytes, once librespot says it (an album plays on: the cut is made here)
+	sent    int64 // bytes handed over so far
 	wake    chan struct{}
+}
+
+// bytesPerMs is librespot's raw sound (s16le, 44.1 kHz, stereo) per millisecond.
+const bytesPerMs = 44100 * 2 * 2 / 1000.0
+
+// The album (or show) each song (or episode) is on, from the pages the plugin has listed: a song is played as
+// "this album, from this song" (librespot 0.8.0 refuses Web API plays of bare uris since Spotify changed them on
+// 2026-11-17: librespot PR #1870 fixes it, unreleased), and the cut at its length stops it there.
+var contexts sync.Map // song uri -> album / show uri
+
+func remember(uri, ctxURI string) {
+	if uri != "" && ctxURI != "" {
+		contexts.Store(uri, ctxURI)
+	}
+}
+
+// contextOf is the album or show a song or episode is on: remembered, else asked of Spotify (once), else "".
+func (s *spot) contextOf(ctx context.Context, uri string) string {
+	if v, ok := contexts.Load(uri); ok {
+		return v.(string)
+	}
+	kind, id, _ := strings.Cut(strings.TrimPrefix(uri, "spotify:"), ":")
+	var x struct {
+		Album struct {
+			URI string `json:"uri"`
+		} `json:"album"`
+		Show struct {
+			URI string `json:"uri"`
+		} `json:"show"`
+	}
+	if err := s.p.c.api(ctx, "GET", "/"+kind+"s/"+id, nil, &x); err != nil {
+		return ""
+	}
+	c := x.Album.URI
+	if kind == "episode" {
+		c = x.Show.URI
+	}
+	remember(uri, c)
+	return c
+}
+
+// playBody is what asks Spotify to play uri: from its album or show when that's known, else the song alone.
+func playBody(uri, ctxURI string) map[string]any {
+	if ctxURI == "" {
+		return map[string]any{"uris": []string{uri}}
+	}
+	return map[string]any{"context_uri": ctxURI, "offset": map[string]any{"uri": uri}}
 }
 
 func (s *song) push(b []byte) {
@@ -217,6 +267,13 @@ func (s *spot) event(e map[string]string) {
 	uri := e["URI"]
 	if uri == "" && e["TRACK_ID"] != "" {
 		uri = "spotify:track:" + e["TRACK_ID"]
+	}
+	if ms, err := strconv.ParseInt(e["DURATION_MS"], 10, 64); err == nil && ms > 0 && uri == cur.uri {
+		cur.mu.Lock()
+		if cur.limit == 0 {
+			cur.limit = int64(float64(ms)*bytesPerMs) &^ 3 // whole frames
+		}
+		cur.mu.Unlock()
 	}
 	switch ev {
 	case "playing", "track_changed":
@@ -365,12 +422,23 @@ func (s *spot) pump(r io.Reader) {
 			cur := s.cur
 			s.mu.Unlock()
 			if cur != nil {
-				b := make([]byte, n)
-				copy(b, buf[:n])
 				cur.mu.Lock()
 				cur.started = true
+				take, done := n, cur.ended
+				if cur.limit > 0 && cur.sent+int64(take) >= cur.limit { // its end: what follows is the album's next song
+					take, done = int(max(0, cur.limit-cur.sent)), true
+				}
+				cur.sent += int64(take)
+				already := cur.ended
 				cur.mu.Unlock()
-				cur.push(b)
+				if take > 0 && !already {
+					b := make([]byte, take)
+					copy(b, buf[:take])
+					cur.push(b)
+				}
+				if done && !already {
+					s.endSong(cur)
+				}
 			}
 		}
 		if err != nil {
@@ -404,7 +472,10 @@ func (s *spot) servePlay(w http.ResponseWriter, r *http.Request) {
 		old.mu.Unlock()
 		old.poke()
 	}
-	if err := s.p.c.api(ctx, "PUT", "/me/player/play?device_id="+url.QueryEscape(dev), map[string]any{"uris": []string{uri}}, nil); err != nil {
+	if err := s.p.c.api(ctx, "PUT", "/me/player/play?device_id="+url.QueryEscape(dev), playBody(uri, s.contextOf(ctx, uri)), nil); err != nil {
+		if strings.Contains(err.Error(), "Restriction violated") { // librespot 0.8.0 now keeps refusing: a fresh one forgets it
+			s.stop()
+		}
 		sdk.Log("play %s: %v", uri, err)
 		http.Error(w, err.Error(), 502)
 		return
