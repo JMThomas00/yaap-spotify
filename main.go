@@ -63,6 +63,7 @@ func main() {
 		},
 		Search:  p.search,
 		Resolve: p.resolve,
+		Browse:  p.browse,
 		Player:  p.player,
 		Auth:    p.auth,
 	})
@@ -161,11 +162,9 @@ type track struct {
 		Name string `json:"name"`
 	} `json:"artists"`
 	Album struct {
-		Name    string `json:"name"`
-		Release string `json:"release_date"`
-		Images  []struct {
-			URL string `json:"url"`
-		} `json:"images"`
+		Name    string  `json:"name"`
+		Release string  `json:"release_date"`
+		Images  []image `json:"images"`
 	} `json:"album"`
 }
 

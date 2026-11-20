@@ -1,0 +1,584 @@
+package main
+
+// Pages to browse (YAAP's library browser): home, your library (liked songs, albums, artists, podcasts, new
+// episodes, recently played), playlists, and inside them: a playlist, an album, an artist (every album and single,
+// and their popular songs), a podcast's episodes, and search.
+//
+// What Spotify gives apps like this one (checked 2026-11): search 10 at a time per kind; artist albums 10 at a time;
+// liked songs, saved albums, saved shows and playlists 50 at a time; playlists through /items. Not given to new
+// apps: an artist's top tracks (search stands in), related artists, recommendations, new releases, Spotify's own
+// playlists. "New episodes" isn't an API: it's built from the latest episodes of every show you follow.
+
+import (
+	"context"
+	"fmt"
+	"net/url"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/JMThomas00/yaap/sdk"
+)
+
+const pageSize = 50
+
+type image struct {
+	URL string `json:"url"`
+}
+
+func art(imgs []image) string {
+	if len(imgs) > 0 {
+		return imgs[0].URL
+	}
+	return ""
+}
+
+type album struct {
+	ID      string  `json:"id"`
+	Name    string  `json:"name"`
+	Type    string  `json:"album_type"`
+	Release string  `json:"release_date"`
+	Total   int     `json:"total_tracks"`
+	Images  []image `json:"images"`
+	Artists []struct {
+		Name string `json:"name"`
+	} `json:"artists"`
+}
+
+func (a album) item() sdk.Item {
+	var names []string
+	for _, x := range a.Artists {
+		names = append(names, x.Name)
+	}
+	it := sdk.Item{ID: "spotify:album:" + a.ID, Kind: "album", Title: a.Name, Artist: strings.Join(names, ", "),
+		Art: art(a.Images), Open: "album/" + a.ID}
+	if len(a.Release) >= 4 {
+		it.Year = a.Release[:4]
+	}
+	if a.Type != "" && a.Type != "album" {
+		it.Note = a.Type
+	} else if a.Total > 0 {
+		it.Note = fmt.Sprintf("%d songs", a.Total)
+	}
+	return it
+}
+
+type show struct {
+	ID        string  `json:"id"`
+	Name      string  `json:"name"`
+	Publisher string  `json:"publisher"`
+	Images    []image `json:"images"`
+	Total     int     `json:"total_episodes"`
+}
+
+type episode struct {
+	ID       string  `json:"id"`
+	Name     string  `json:"name"`
+	Release  string  `json:"release_date"`
+	Duration int     `json:"duration_ms"`
+	Images   []image `json:"images"`
+	Resume   struct {
+		Done bool `json:"fully_played"`
+	} `json:"resume_point"`
+	Show *show `json:"show"`
+}
+
+func (e episode) item(showName string) sdk.Item {
+	it := sdk.Item{ID: "spotify:episode:" + e.ID, Kind: "episode", Title: e.Name, Artist: showName,
+		Duration: float64(e.Duration) / 1000, Art: art(e.Images)}
+	if e.Release != "" {
+		it.Note = e.Release
+		if t, err := time.Parse("2006-01-02", e.Release); err == nil {
+			it.Note = t.Format("Jan 2")
+			if time.Since(t) < 72*time.Hour {
+				it.Note += " · new"
+			}
+		}
+	}
+	if e.Resume.Done {
+		it.Note += " · played"
+	}
+	return it
+}
+
+// browse is one page.
+func (p *plugin) browse(ctx context.Context, r sdk.BrowseRequest) (sdk.Page, error) {
+	off := r.Page * pageSize
+	kind, id, _ := strings.Cut(r.Path, "/")
+	switch kind {
+	case "", "home":
+		return p.home(ctx)
+	case "search":
+		return p.searchPage(ctx, r.Query, r.Page)
+	case "liked":
+		var res struct {
+			Items []struct {
+				Track track `json:"track"`
+			} `json:"items"`
+			Total int    `json:"total"`
+			Next  string `json:"next"`
+		}
+		if err := p.c.api(ctx, "GET", fmt.Sprintf("/me/tracks?limit=%d&offset=%d", pageSize, off), nil, &res); err != nil {
+			return sdk.Page{}, err
+		}
+		sec := sdk.Section{ID: "songs", Title: "Liked songs", Total: res.Total, More: res.Next != ""}
+		for _, x := range res.Items {
+			sec.Items = append(sec.Items, x.Track.item())
+		}
+		return sdk.Page{Title: "Liked songs", Subtitle: fmt.Sprintf("%d songs", res.Total), Sections: []sdk.Section{sec}}, nil
+	case "albums":
+		var res struct {
+			Items []struct {
+				Album album `json:"album"`
+			} `json:"items"`
+			Total int    `json:"total"`
+			Next  string `json:"next"`
+		}
+		if err := p.c.api(ctx, "GET", fmt.Sprintf("/me/albums?limit=%d&offset=%d", pageSize, off), nil, &res); err != nil {
+			return sdk.Page{}, err
+		}
+		sec := sdk.Section{ID: "albums", Title: "Albums", Total: res.Total, More: res.Next != ""}
+		for _, x := range res.Items {
+			sec.Items = append(sec.Items, x.Album.item())
+		}
+		return sdk.Page{Title: "Your albums", Subtitle: fmt.Sprintf("%d saved", res.Total), Sections: []sdk.Section{sec}}, nil
+	case "artists":
+		var res struct {
+			Artists struct {
+				Items []struct {
+					ID     string  `json:"id"`
+					Name   string  `json:"name"`
+					Images []image `json:"images"`
+				} `json:"items"`
+				Total int `json:"total"`
+			} `json:"artists"`
+		}
+		if err := p.c.api(ctx, "GET", "/me/following?type=artist&limit=50", nil, &res); err != nil {
+			return sdk.Page{}, signInAgain(err)
+		}
+		sec := sdk.Section{ID: "artists", Title: "Artists you follow", Total: res.Artists.Total}
+		for _, a := range res.Artists.Items {
+			sec.Items = append(sec.Items, sdk.Item{ID: "spotify:artist:" + a.ID, Kind: "artist", Title: a.Name, Art: art(a.Images), Open: "artist/" + a.ID})
+		}
+		sort.Slice(sec.Items, func(i, j int) bool { return strings.ToLower(sec.Items[i].Title) < strings.ToLower(sec.Items[j].Title) })
+		return sdk.Page{Title: "Artists", Subtitle: fmt.Sprintf("%d followed", res.Artists.Total), Sections: []sdk.Section{sec}}, nil
+	case "shows":
+		shows, total, more, err := p.savedShows(ctx, off)
+		if err != nil {
+			return sdk.Page{}, err
+		}
+		sec := sdk.Section{ID: "shows", Title: "Podcasts", Total: total, More: more}
+		for _, s := range shows {
+			sec.Items = append(sec.Items, sdk.Item{ID: "spotify:show:" + s.ID, Kind: "show", Title: s.Name, Artist: s.Publisher,
+				Art: art(s.Images), Open: "show/" + s.ID, Note: fmt.Sprintf("%d episodes", s.Total)})
+		}
+		return sdk.Page{Title: "Podcasts", Subtitle: fmt.Sprintf("%d followed", total), Sections: []sdk.Section{sec}}, nil
+	case "episodes":
+		items, err := p.newEpisodes(ctx)
+		if err != nil {
+			return sdk.Page{}, err
+		}
+		return sdk.Page{Title: "New episodes", Subtitle: "the latest from the podcasts you follow",
+			Sections: []sdk.Section{{ID: "episodes", Title: "New episodes", Items: items}}}, nil
+	case "recent":
+		var res struct {
+			Items []struct {
+				Track    track  `json:"track"`
+				PlayedAt string `json:"played_at"`
+			} `json:"items"`
+		}
+		if err := p.c.api(ctx, "GET", "/me/player/recently-played?limit=50", nil, &res); err != nil {
+			return sdk.Page{}, signInAgain(err)
+		}
+		sec := sdk.Section{ID: "recent", Title: "Recently played"}
+		seen := map[string]bool{}
+		for _, x := range res.Items {
+			if !seen[x.Track.URI] {
+				seen[x.Track.URI] = true
+				sec.Items = append(sec.Items, x.Track.item())
+			}
+		}
+		return sdk.Page{Title: "Recently played", Sections: []sdk.Section{sec}}, nil
+	case "playlists":
+		var res struct {
+			Items []struct {
+				ID     string  `json:"id"`
+				Name   string  `json:"name"`
+				Images []image `json:"images"`
+				Owner  struct {
+					Name string `json:"display_name"`
+				} `json:"owner"`
+				Items struct {
+					Total int `json:"total"`
+				} `json:"items"`
+				Tracks struct {
+					Total int `json:"total"`
+				} `json:"tracks"`
+			} `json:"items"`
+			Total int    `json:"total"`
+			Next  string `json:"next"`
+		}
+		if err := p.c.api(ctx, "GET", fmt.Sprintf("/me/playlists?limit=%d&offset=%d", pageSize, off), nil, &res); err != nil {
+			return sdk.Page{}, err
+		}
+		sec := sdk.Section{ID: "playlists", Title: "Playlists", Total: res.Total, More: res.Next != ""}
+		for _, x := range res.Items {
+			n := max(x.Items.Total, x.Tracks.Total)
+			sec.Items = append(sec.Items, sdk.Item{ID: "spotify:playlist:" + x.ID, Kind: "playlist", Title: x.Name,
+				Artist: x.Owner.Name, Art: art(x.Images), Open: "playlist/" + x.ID, Note: fmt.Sprintf("%d songs", n)})
+		}
+		return sdk.Page{Title: "Playlists", Subtitle: fmt.Sprintf("%d", res.Total), Sections: []sdk.Section{sec}}, nil
+	case "playlist":
+		return p.playlist(ctx, id, off)
+	case "album":
+		return p.album(ctx, id, off)
+	case "artist":
+		return p.artist(ctx, id)
+	case "show":
+		return p.showPage(ctx, id, off)
+	}
+	return sdk.Page{}, fmt.Errorf("no page %q", r.Path)
+}
+
+// signInAgain turns "Insufficient client scope" into what to do.
+func signInAgain(err error) error {
+	if strings.Contains(err.Error(), "scope") {
+		return fmt.Errorf("this needs one more permission: Settings → Plugins → Spotify → Sign in again")
+	}
+	return err
+}
+
+// home: what's new first (episodes), then your playlists and albums (shortened), each opening the full page.
+func (p *plugin) home(ctx context.Context) (sdk.Page, error) {
+	page := sdk.Page{Title: "Spotify", Subtitle: "your library"}
+	var wg sync.WaitGroup
+	parts := make([]sdk.Section, 4)
+	get := func(i int, path, title string, n int) {
+		defer wg.Done()
+		pg, err := p.browse(ctx, sdk.BrowseRequest{Path: path})
+		if err != nil || len(pg.Sections) == 0 {
+			return
+		}
+		s := pg.Sections[0]
+		s.Title, s.ID = title, path
+		if len(s.Items) > n {
+			s.Items, s.More = s.Items[:n], true
+		}
+		parts[i] = s
+	}
+	wg.Add(4)
+	go get(0, "episodes", "New episodes", 8)
+	go get(1, "playlists", "Your playlists", 12)
+	go get(2, "albums", "Your albums", 12)
+	go get(3, "recent", "Recently played", 12)
+	wg.Wait()
+	for _, s := range parts {
+		if len(s.Items) > 0 {
+			page.Sections = append(page.Sections, s)
+		}
+	}
+	return page, nil
+}
+
+// searchPage: songs, artists, albums, playlists and podcasts (10 of each per page: Spotify's limit).
+func (p *plugin) searchPage(ctx context.Context, q string, pg int) (sdk.Page, error) {
+	if strings.TrimSpace(q) == "" {
+		return sdk.Page{Title: "Search", Sections: []sdk.Section{}}, nil
+	}
+	v := url.Values{"q": {q}, "type": {"track,artist,album,playlist,show"}, "limit": {"10"}, "offset": {fmt.Sprint(pg * 10)}}
+	var res struct {
+		Tracks struct {
+			Items []track `json:"items"`
+			Total int     `json:"total"`
+		} `json:"tracks"`
+		Artists struct {
+			Items []*struct {
+				ID     string  `json:"id"`
+				Name   string  `json:"name"`
+				Images []image `json:"images"`
+			} `json:"items"`
+			Total int `json:"total"`
+		} `json:"artists"`
+		Albums struct {
+			Items []*album `json:"items"`
+			Total int      `json:"total"`
+		} `json:"albums"`
+		Playlists struct {
+			Items []*struct {
+				ID     string  `json:"id"`
+				Name   string  `json:"name"`
+				Images []image `json:"images"`
+				Owner  struct {
+					Name string `json:"display_name"`
+				} `json:"owner"`
+			} `json:"items"`
+			Total int `json:"total"`
+		} `json:"playlists"`
+		Shows struct {
+			Items []*show `json:"items"`
+			Total int     `json:"total"`
+		} `json:"shows"`
+	}
+	if err := p.c.api(ctx, "GET", "/search?"+v.Encode(), nil, &res); err != nil {
+		return sdk.Page{}, err
+	}
+	songs := sdk.Section{ID: "songs", Title: "Songs", Total: res.Tracks.Total, More: res.Tracks.Total > (pg+1)*10}
+	for _, t := range res.Tracks.Items {
+		songs.Items = append(songs.Items, t.item())
+	}
+	artists := sdk.Section{ID: "artists", Title: "Artists", Total: res.Artists.Total, More: res.Artists.Total > (pg+1)*10}
+	for _, a := range res.Artists.Items {
+		if a != nil {
+			artists.Items = append(artists.Items, sdk.Item{ID: "spotify:artist:" + a.ID, Kind: "artist", Title: a.Name, Art: art(a.Images), Open: "artist/" + a.ID})
+		}
+	}
+	albums := sdk.Section{ID: "albums", Title: "Albums", Total: res.Albums.Total, More: res.Albums.Total > (pg+1)*10}
+	for _, a := range res.Albums.Items {
+		if a != nil {
+			albums.Items = append(albums.Items, a.item())
+		}
+	}
+	lists := sdk.Section{ID: "playlists", Title: "Playlists", Total: res.Playlists.Total, More: res.Playlists.Total > (pg+1)*10}
+	for _, x := range res.Playlists.Items {
+		if x != nil {
+			lists.Items = append(lists.Items, sdk.Item{ID: "spotify:playlist:" + x.ID, Kind: "playlist", Title: x.Name, Artist: x.Owner.Name, Art: art(x.Images), Open: "playlist/" + x.ID})
+		}
+	}
+	shows := sdk.Section{ID: "shows", Title: "Podcasts", Total: res.Shows.Total, More: res.Shows.Total > (pg+1)*10}
+	for _, s := range res.Shows.Items {
+		if s != nil {
+			shows.Items = append(shows.Items, sdk.Item{ID: "spotify:show:" + s.ID, Kind: "show", Title: s.Name, Artist: s.Publisher, Art: art(s.Images), Open: "show/" + s.ID})
+		}
+	}
+	return sdk.Page{Title: "Search", Subtitle: q, Sections: []sdk.Section{songs, artists, albums, lists, shows}}, nil
+}
+
+func (p *plugin) playlist(ctx context.Context, id string, off int) (sdk.Page, error) {
+	var meta struct {
+		Name        string  `json:"name"`
+		Description string  `json:"description"`
+		Images      []image `json:"images"`
+		Owner       struct {
+			Name string `json:"display_name"`
+		} `json:"owner"`
+	}
+	if err := p.c.api(ctx, "GET", "/playlists/"+id+"?fields=name,description,images,owner(display_name)", nil, &meta); err != nil {
+		return sdk.Page{}, err
+	}
+	var res struct {
+		Items []struct {
+			Track *track `json:"track"`
+			Item  *track `json:"item"`
+		} `json:"items"`
+		Total int    `json:"total"`
+		Next  string `json:"next"`
+	}
+	if err := p.c.api(ctx, "GET", fmt.Sprintf("/playlists/%s/items?limit=%d&offset=%d", id, pageSize, off), nil, &res); err != nil {
+		return sdk.Page{}, err
+	}
+	sec := sdk.Section{ID: "songs", Title: "Songs", Total: res.Total, More: res.Next != ""}
+	for _, x := range res.Items {
+		t := x.Item
+		if t == nil {
+			t = x.Track
+		}
+		if t != nil && t.URI != "" {
+			sec.Items = append(sec.Items, t.item())
+		}
+	}
+	return sdk.Page{Title: meta.Name, Subtitle: fmt.Sprintf("%s · %d songs", meta.Owner.Name, res.Total), Art: art(meta.Images),
+		Sections: []sdk.Section{sec}}, nil
+}
+
+func (p *plugin) album(ctx context.Context, id string, off int) (sdk.Page, error) {
+	var a struct {
+		album
+		Tracks struct {
+			Items []track `json:"items"`
+			Total int     `json:"total"`
+			Next  string  `json:"next"`
+		} `json:"tracks"`
+	}
+	if err := p.c.api(ctx, "GET", "/albums/"+id, nil, &a); err != nil {
+		return sdk.Page{}, err
+	}
+	head := a.album.item()
+	sec := sdk.Section{ID: "songs", Title: "Songs", Total: a.Tracks.Total}
+	tracks := a.Tracks.Items
+	for next := off; next+len(tracks) < a.Tracks.Total && len(tracks) < 500; { // long albums: the rest, 50 at a time
+		var more struct {
+			Items []track `json:"items"`
+		}
+		if err := p.c.api(ctx, "GET", fmt.Sprintf("/albums/%s/tracks?limit=50&offset=%d", id, len(tracks)), nil, &more); err != nil || len(more.Items) == 0 {
+			break
+		}
+		tracks = append(tracks, more.Items...)
+	}
+	for _, t := range tracks {
+		t.Album.Name, t.Album.Images, t.Album.Release = a.Name, a.Images, a.Release
+		sec.Items = append(sec.Items, t.item())
+	}
+	return sdk.Page{Title: a.Name, Subtitle: strings.TrimSpace(head.Artist + " · " + head.Year + " · " + fmt.Sprintf("%d songs", a.Tracks.Total)),
+		Art: head.Art, Sections: []sdk.Section{sec}}, nil
+}
+
+// artist: their popular songs (search stands in for top tracks, which Spotify keeps from new apps) and every
+// album, single and compilation, newest first (fetched 10 at a time: Spotify's limit).
+func (p *plugin) artist(ctx context.Context, id string) (sdk.Page, error) {
+	var a struct {
+		Name   string  `json:"name"`
+		Images []image `json:"images"`
+	}
+	if err := p.c.api(ctx, "GET", "/artists/"+id, nil, &a); err != nil {
+		return sdk.Page{}, err
+	}
+	var albums []album
+	for off := 0; off < 300; off += 10 {
+		var res struct {
+			Items []album `json:"items"`
+			Total int     `json:"total"`
+		}
+		if err := p.c.api(ctx, "GET", fmt.Sprintf("/artists/%s/albums?include_groups=album,single,compilation&limit=10&offset=%d", id, off), nil, &res); err != nil {
+			break
+		}
+		albums = append(albums, res.Items...)
+		if off+10 >= res.Total || len(res.Items) == 0 {
+			break
+		}
+	}
+	sort.SliceStable(albums, func(i, j int) bool { return albums[i].Release > albums[j].Release })
+	disc := sdk.Section{ID: "albums", Title: "Albums & singles", Total: len(albums)}
+	for _, al := range albums {
+		disc.Items = append(disc.Items, al.item())
+	}
+	pop := sdk.Section{ID: "songs", Title: "Popular"}
+	v := url.Values{"q": {`artist:"` + a.Name + `"`}, "type": {"track"}, "limit": {"10"}}
+	var res struct {
+		Tracks struct {
+			Items []track `json:"items"`
+		} `json:"tracks"`
+	}
+	if p.c.api(ctx, "GET", "/search?"+v.Encode(), nil, &res) == nil {
+		for _, t := range res.Tracks.Items {
+			for _, x := range t.Artists {
+				if strings.EqualFold(x.Name, a.Name) {
+					pop.Items = append(pop.Items, t.item())
+					break
+				}
+			}
+		}
+	}
+	return sdk.Page{Title: a.Name, Subtitle: fmt.Sprintf("%d albums & singles", len(albums)), Art: art(a.Images),
+		Sections: []sdk.Section{pop, disc}}, nil
+}
+
+func (p *plugin) showPage(ctx context.Context, id string, off int) (sdk.Page, error) {
+	var s show
+	if err := p.c.api(ctx, "GET", "/shows/"+id, nil, &s); err != nil {
+		return sdk.Page{}, err
+	}
+	var res struct {
+		Items []*episode `json:"items"`
+		Total int        `json:"total"`
+		Next  string     `json:"next"`
+	}
+	if err := p.c.api(ctx, "GET", fmt.Sprintf("/shows/%s/episodes?limit=%d&offset=%d", id, pageSize, off), nil, &res); err != nil {
+		return sdk.Page{}, err
+	}
+	sec := sdk.Section{ID: "episodes", Title: "Episodes", Total: res.Total, More: res.Next != ""}
+	for _, e := range res.Items {
+		if e != nil {
+			sec.Items = append(sec.Items, e.item(s.Name))
+		}
+	}
+	return sdk.Page{Title: s.Name, Subtitle: s.Publisher, Art: art(s.Images), Sections: []sdk.Section{sec}}, nil
+}
+
+func (p *plugin) savedShows(ctx context.Context, off int) ([]show, int, bool, error) {
+	var res struct {
+		Items []struct {
+			Show show `json:"show"`
+		} `json:"items"`
+		Total int    `json:"total"`
+		Next  string `json:"next"`
+	}
+	if err := p.c.api(ctx, "GET", fmt.Sprintf("/me/shows?limit=%d&offset=%d", pageSize, off), nil, &res); err != nil {
+		return nil, 0, false, err
+	}
+	var out []show
+	for _, x := range res.Items {
+		out = append(out, x.Show)
+	}
+	return out, res.Total, res.Next != "", nil
+}
+
+var episodeCache struct {
+	sync.Mutex
+	at    time.Time
+	items []sdk.Item
+}
+
+// newEpisodes: the three latest episodes of every show you follow, newest first (kept for ten minutes).
+func (p *plugin) newEpisodes(ctx context.Context) ([]sdk.Item, error) {
+	episodeCache.Lock()
+	defer episodeCache.Unlock()
+	if time.Since(episodeCache.at) < 10*time.Minute && episodeCache.items != nil {
+		return episodeCache.items, nil
+	}
+	var shows []show
+	for off := 0; off < 500; off += pageSize {
+		s, total, _, err := p.savedShows(ctx, off)
+		if err != nil {
+			return nil, err
+		}
+		shows = append(shows, s...)
+		if off+pageSize >= total {
+			break
+		}
+	}
+	type dated struct {
+		it   sdk.Item
+		when string
+	}
+	var mu sync.Mutex
+	var all []dated
+	sem := make(chan struct{}, 6)
+	var wg sync.WaitGroup
+	for _, s := range shows {
+		wg.Add(1)
+		go func(s show) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			var res struct {
+				Items []*episode `json:"items"`
+			}
+			if p.c.api(ctx, "GET", "/shows/"+s.ID+"/episodes?limit=3", nil, &res) != nil {
+				return
+			}
+			mu.Lock()
+			for _, e := range res.Items {
+				if e != nil {
+					it := e.item(s.Name)
+					if it.Art == "" {
+						it.Art = art(s.Images)
+					}
+					all = append(all, dated{it, e.Release})
+				}
+			}
+			mu.Unlock()
+		}(s)
+	}
+	wg.Wait()
+	sort.SliceStable(all, func(i, j int) bool { return all[i].when > all[j].when })
+	var out []sdk.Item
+	for _, d := range all {
+		if len(out) >= 60 {
+			break
+		}
+		out = append(out, d.it)
+	}
+	episodeCache.at, episodeCache.items = time.Now(), out
+	return out, nil
+}
