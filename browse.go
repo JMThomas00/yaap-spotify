@@ -246,7 +246,7 @@ func (p *plugin) browse(ctx context.Context, r sdk.BrowseRequest) (sdk.Page, err
 	case "album":
 		return p.album(ctx, id, off)
 	case "artist":
-		return p.artist(ctx, id)
+		return p.artist(ctx, id, r.Page)
 	case "show":
 		return p.showPage(ctx, id, off)
 	}
@@ -485,7 +485,23 @@ func (p *plugin) album(ctx context.Context, id string, off int) (sdk.Page, error
 
 // artist: their popular songs (search stands in for top tracks, which Spotify keeps from new apps) and every
 // album, single and compilation, newest first (fetched 10 at a time: Spotify's limit).
-func (p *plugin) artist(ctx context.Context, id string) (sdk.Page, error) {
+func (p *plugin) artist(ctx context.Context, id string, pg int) (sdk.Page, error) {
+	// Albums 10 at a time (development mode's page), newest first as Spotify lists them; more as you scroll (the
+	// section's More). Listing every album at once was up to 30 calls a view, and Spotify shut the door for hours.
+	var res struct {
+		Items []album `json:"items"`
+		Total int     `json:"total"`
+	}
+	if err := p.c.api(ctx, "GET", fmt.Sprintf("/artists/%s/albums?include_groups=album,single,compilation&limit=10&offset=%d", id, pg*10), nil, &res); err != nil {
+		return sdk.Page{}, err
+	}
+	disc := sdk.Section{ID: "albums", Title: "Albums & singles", Total: res.Total, More: (pg+1)*10 < res.Total}
+	for _, al := range res.Items {
+		disc.Items = append(disc.Items, al.item())
+	}
+	if pg > 0 { // more albums: the same section, further on
+		return sdk.Page{Sections: []sdk.Section{{ID: "songs", Title: "Popular"}, disc}}, nil
+	}
 	var a struct {
 		Name   string  `json:"name"`
 		Images []image `json:"images"`
@@ -493,34 +509,15 @@ func (p *plugin) artist(ctx context.Context, id string) (sdk.Page, error) {
 	if err := p.c.api(ctx, "GET", "/artists/"+id, nil, &a); err != nil {
 		return sdk.Page{}, err
 	}
-	var albums []album
-	for off := 0; off < 300; off += 10 {
-		var res struct {
-			Items []album `json:"items"`
-			Total int     `json:"total"`
-		}
-		if err := p.c.api(ctx, "GET", fmt.Sprintf("/artists/%s/albums?include_groups=album,single,compilation&limit=10&offset=%d", id, off), nil, &res); err != nil {
-			break
-		}
-		albums = append(albums, res.Items...)
-		if off+10 >= res.Total || len(res.Items) == 0 {
-			break
-		}
-	}
-	sort.SliceStable(albums, func(i, j int) bool { return albums[i].Release > albums[j].Release })
-	disc := sdk.Section{ID: "albums", Title: "Albums & singles", Total: len(albums)}
-	for _, al := range albums {
-		disc.Items = append(disc.Items, al.item())
-	}
 	pop := sdk.Section{ID: "songs", Title: "Popular"}
 	v := url.Values{"q": {`artist:"` + a.Name + `"`}, "type": {"track"}, "limit": {"10"}}
-	var res struct {
+	var top struct {
 		Tracks struct {
 			Items []track `json:"items"`
 		} `json:"tracks"`
 	}
-	if p.c.api(ctx, "GET", "/search?"+v.Encode(), nil, &res) == nil {
-		for _, t := range res.Tracks.Items {
+	if p.c.api(ctx, "GET", "/search?"+v.Encode(), nil, &top) == nil {
+		for _, t := range top.Tracks.Items {
 			for _, x := range t.Artists {
 				if strings.EqualFold(x.Name, a.Name) {
 					pop.Items = append(pop.Items, t.item())
@@ -529,7 +526,7 @@ func (p *plugin) artist(ctx context.Context, id string) (sdk.Page, error) {
 			}
 		}
 	}
-	return sdk.Page{Title: a.Name, Subtitle: fmt.Sprintf("%d albums & singles", len(albums)), Art: art(a.Images),
+	return sdk.Page{Title: a.Name, Subtitle: plural(res.Total, "album & single", "albums & singles"), Art: art(a.Images),
 		Sections: []sdk.Section{pop, disc}}, nil
 }
 
@@ -641,4 +638,11 @@ func (p *plugin) newEpisodes(ctx context.Context) ([]sdk.Item, error) {
 	}
 	episodeCache.at, episodeCache.items = time.Now(), out
 	return out, nil
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return fmt.Sprintf("%d %s", n, many)
 }
