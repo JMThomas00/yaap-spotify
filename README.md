@@ -1,0 +1,20 @@
+# Spotify for YAAP Radio
+
+A player plugin for [YAAP Radio](https://github.com/JMThomas00/yaap): your Spotify in YAAP's library browser
+(**Spotify** search and your **Liked songs**, Ctrl+L then `[` / `]`), and in requests
+(`/play Teardrop by Massive Attack from Spotify`; a request that isn't on your shelf comes from Spotify first).
+
+**How a Spotify song airs:** YAAP can't mix Spotify's audio (and Spotify's terms don't allow it), so the station
+hands over: the DJ's break plays, the station goes quiet, the song plays in the Spotify app on this computer (opened
+if it isn't running), and the moment it ends the plugin pauses Spotify (so it doesn't carry on into its own picks)
+and the station takes the air back. No crossfades or talk-ups on Spotify songs; a beat of silence either side.
+
+**Needs:** Spotify **Premium** (playing through the API needs it) and **your own Spotify developer app**
+(developer.spotify.com → Dashboard → Create app; any name; Redirect URI `http://127.0.0.1:43827/spotify/callback`;
+API: Web API). Put its Client ID in the plugin's settings and **Sign in** (your browser opens once). No secret is
+used: the sign-in is PKCE, and the token stays in the plugin's data folder (only your account can read it).
+
+For your own listening: Spotify's Developer Terms are yours to accept with your app.
+
+## Building
+`./release.sh` builds the zips into `dist/`; `./release.sh publish` makes the GitHub release.

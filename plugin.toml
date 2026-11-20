@@ -1,0 +1,37 @@
+[plugin]
+id = "spotify"
+name = "Spotify"
+version = "0.1.0"
+description = "Your Spotify (Premium) on the station: search it and your liked songs in the library browser; songs play in the Spotify app on this computer, with the DJ between them."
+kind = "player"
+entry = "yaap-spotify"
+protocol = 1
+repo = "JMThomas00/yaap-spotify"
+services = ["Spotify"]
+
+[[settings]]
+key = "client_id"
+label = "Client ID"
+type = "text"
+default = ""
+note = "your Spotify developer app's (developer.spotify.com → Dashboard → your app); no secret needed"
+
+[[settings]]
+key = "redirect"
+label = "Redirect URI"
+type = "text"
+default = "http://127.0.0.1:43827/spotify/callback"
+note = "must be one of your app's Redirect URIs, exactly"
+
+[[settings]]
+key = "device"
+label = "Plays on"
+type = "text"
+default = ""
+note = "a Spotify Connect device's name; empty: the Spotify app on this computer"
+
+[[settings]]
+key = "open_app"
+label = "Open the Spotify app when it isn't running"
+type = "toggle"
+default = "on"
