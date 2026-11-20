@@ -97,7 +97,7 @@ func (p *plugin) sayWho() {
 func (p *plugin) auth(ctx context.Context, action string) (sdk.AuthStatus, error) {
 	switch action {
 	case "begin":
-		if p.sp != nil && p.c.tok != nil && p.sp.needLogin && !p.sp.remembered() { // step two: librespot's own
+		if p.sp != nil && p.c.tok != nil && missingScopes(p.c.tok.Scope) == "" && !p.sp.remembered() { // step two: librespot's own
 			u, err := p.sp.beginLogin()
 			if err != nil {
 				return sdk.AuthStatus{}, err
@@ -136,16 +136,11 @@ func (p *plugin) auth(ctx context.Context, action string) (sdk.AuthStatus, error
 	if me.Product != "" && me.Product != "premium" {
 		who += " (" + me.Product + ": playing needs Premium)"
 	}
-	if p.sp != nil {
-		p.sp.mu.Lock()
-		need := p.sp.needLogin && !p.sp.remembered()
-		p.sp.mu.Unlock()
-		if need { // signed in for searching, but librespot needs its own approval to play
-			return sdk.AuthStatus{Who: who, Message: "Signed in as " + who + "; playing in YAAP needs one more approval: Sign in"}, nil
-		}
-		if !strings.Contains(p.c.tok.Scope, "streaming") && !p.sp.remembered() {
-			return sdk.AuthStatus{Who: who, Message: "Sign in again: playing in YAAP needs the streaming permission"}, nil
-		}
+	if m := missingScopes(p.c.tok.Scope); m != "" { // a newer version asks for more (followed artists, recently played)
+		return sdk.AuthStatus{Who: who, Message: "Signed in as " + who + "; Sign in again to allow " + m}, nil
+	}
+	if p.sp != nil && !p.sp.remembered() { // librespot (playing in YAAP) needs its own approval, once
+		return sdk.AuthStatus{Who: who, Message: "Signed in as " + who + "; playing in YAAP needs one more approval: Sign in"}, nil
 	}
 	return sdk.AuthStatus{SignedIn: true, Who: who}, nil
 }
@@ -489,4 +484,21 @@ func (p *plugin) ended(uri string) {
 	p.mu.Unlock()
 	sdk.Ended(uri)
 	sdk.Status("Ready")
+}
+
+// missingScopes names what the saved sign-in doesn't allow yet ("" when it has every permission).
+func missingScopes(have string) string {
+	got := map[string]bool{}
+	for _, s := range strings.Fields(have) {
+		got[s] = true
+	}
+	names := map[string]string{"user-follow-read": "your followed artists", "user-read-recently-played": "recently played",
+		"streaming": "playing", "user-library-read": "your library", "playlist-read-private": "your playlists"}
+	var out []string
+	for _, s := range strings.Fields(scopes) {
+		if !got[s] {
+			out = append(out, orStr(names[s], s))
+		}
+	}
+	return strings.Join(out, ", ")
 }

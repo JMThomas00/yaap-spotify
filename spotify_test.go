@@ -38,7 +38,7 @@ func (f *fakeSpotify) handler(t *testing.T) http.Handler {
 				w.WriteHeader(400)
 				return
 			}
-			fmt.Fprint(w, `{"access_token": "AT", "refresh_token": "RT", "expires_in": 3600, "scope": "x"}`)
+			fmt.Fprintf(w, `{"access_token": "AT", "refresh_token": "RT", "expires_in": 3600, "scope": %q}`, scopes)
 			return
 		}
 		if r.Header.Get("Authorization") != "Bearer AT" {
@@ -169,5 +169,15 @@ func TestNotSignedIn(t *testing.T) {
 	}
 	if _, err := p.search(context.Background(), sdk.SearchRequest{Query: "x"}); err == nil || !strings.Contains(err.Error(), "Sign in") {
 		t.Errorf("searching before signing in says how: %v", err)
+	}
+}
+
+func TestMissingScopes(t *testing.T) {
+	if m := missingScopes(scopes); m != "" {
+		t.Errorf("every scope: %q", m)
+	}
+	old := "playlist-read-private streaming playlist-read-collaborative user-modify-playback-state user-library-read user-read-playback-state user-read-currently-playing user-read-private"
+	if m := missingScopes(old); m != "your followed artists, recently played" {
+		t.Errorf("an older sign-in: %q", m)
 	}
 }
