@@ -40,7 +40,7 @@ func main() {
 			p.c = newClient(h.DataDir)
 			p.apply(h.Settings)
 			p.mode = orStr(h.Settings["plays"], "yaap")
-			provides := []string{"search", "player", "auth", "browse"}
+			provides := []string{"search", "player", "auth", "browse", "playlist"}
 			if p.mode == "yaap" { // songs are resolved to their sound (librespot) and played by the station itself
 				p.sp = newSpot(p, h.DataDir)
 				if err := p.sp.serve(); err != nil {
@@ -61,11 +61,12 @@ func main() {
 			go p.sayWho()
 			return nil
 		},
-		Search:  p.search,
-		Resolve: p.resolve,
-		Browse:  p.browse,
-		Player:  p.player,
-		Auth:    p.auth,
+		Search:   p.search,
+		Resolve:  p.resolve,
+		Browse:   p.browse,
+		Player:   p.player,
+		Auth:     p.auth,
+		Playlist: p.makePlaylist,
 	})
 }
 
@@ -242,7 +243,10 @@ func (p *plugin) resolve(ctx context.Context, r sdk.ResolveRequest) (sdk.Playabl
 		return sdk.Playable{}, errors.New("not a Spotify track or episode")
 	}
 	it := sdk.Item{ID: r.ID, Kind: kind}
-	if kind == "track" {
+	if k := r.Item; k != nil && k.ID == r.ID && k.Title != "" && k.Duration > 0 { // known already: no lookup
+		it = *k
+		it.Kind = kind
+	} else if kind == "track" {
 		var t track
 		if err := p.c.api(ctx, "GET", "/tracks/"+id, nil, &t); err != nil {
 			return sdk.Playable{}, err
@@ -493,11 +497,14 @@ func missingScopes(have string) string {
 		got[s] = true
 	}
 	names := map[string]string{"user-follow-read": "your followed artists", "user-read-recently-played": "recently played",
-		"streaming": "playing", "user-library-read": "your library", "playlist-read-private": "your playlists"}
+		"streaming": "playing", "user-library-read": "your library", "playlist-read-private": "your playlists",
+		"playlist-modify-private": "making playlists", "playlist-modify-public": "making playlists"}
 	var out []string
+	said := map[string]bool{}
 	for _, s := range strings.Fields(scopes) {
-		if !got[s] {
-			out = append(out, orStr(names[s], s))
+		if n := orStr(names[s], s); !got[s] && !said[n] {
+			said[n] = true
+			out = append(out, n)
 		}
 	}
 	return strings.Join(out, ", ")

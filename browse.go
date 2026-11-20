@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/JMThomas00/yaap/sdk"
 )
@@ -297,7 +298,13 @@ func (p *plugin) searchPage(ctx context.Context, q string, pg int) (sdk.Page, er
 	if strings.TrimSpace(q) == "" {
 		return sdk.Page{Title: "Search", Sections: []sdk.Section{}}, nil
 	}
-	v := url.Values{"q": {q}, "type": {"track,artist,album,playlist,show"}, "limit": {"10"}, "offset": {fmt.Sprint(pg * 10)}}
+	kind, q := qualifier(q)
+	types := map[string]string{"": "track,artist,album,playlist,show", "song": "track", "artist": "artist", "album": "album",
+		"playlist": "playlist", "podcast": "show"}[kind]
+	if q == "" {
+		return sdk.Page{Title: "Search", Sections: []sdk.Section{}}, nil
+	}
+	v := url.Values{"q": {q}, "type": {types}, "limit": {"10"}, "offset": {fmt.Sprint(pg * 10)}}
 	var res struct {
 		Tracks struct {
 			Items []track `json:"items"`
@@ -362,7 +369,49 @@ func (p *plugin) searchPage(ctx context.Context, q string, pg int) (sdk.Page, er
 			shows.Items = append(shows.Items, sdk.Item{ID: "spotify:show:" + s.ID, Kind: "show", Title: s.Name, Artist: s.Publisher, Art: art(s.Images), Open: "show/" + s.ID})
 		}
 	}
-	return sdk.Page{Title: "Search", Subtitle: q, Sections: []sdk.Section{songs, artists, albums, lists, shows}}, nil
+	secs := []sdk.Section{songs, artists, albums, lists, shows}
+	if kind == "" && len(artists.Items) > 0 && fold(artists.Items[0].Title) == fold(q) { // you searched for an artist
+		secs = []sdk.Section{artists, albums, songs, lists, shows}
+	} else if kind == "" && len(albums.Items) > 0 && fold(albums.Items[0].Title) == fold(q) {
+		secs = []sdk.Section{albums, songs, artists, lists, shows}
+	}
+	var out []sdk.Section
+	for _, sec := range secs {
+		if kind == "" || len(sec.Items) > 0 {
+			out = append(out, sec)
+		}
+	}
+	return sdk.Page{Title: "Search", Subtitle: q, Sections: out}, nil
+}
+
+// qualifier: "/artist radiohead" -> ("artist", "radiohead"): a search for only that kind (and pages further into
+// it: Spotify gives 10 of each kind a page in development mode). Also "artist: radiohead".
+func qualifier(q string) (kind, rest string) {
+	q = strings.TrimSpace(q)
+	word, rest, _ := strings.Cut(strings.TrimPrefix(q, "/"), " ")
+	word = strings.TrimSuffix(strings.ToLower(word), ":")
+	if !strings.HasPrefix(q, "/") && !strings.HasSuffix(strings.SplitN(q, " ", 2)[0], ":") {
+		return "", q
+	}
+	k := map[string]string{"artist": "artist", "artists": "artist", "album": "album", "albums": "album", "song": "song",
+		"songs": "song", "track": "song", "tracks": "song", "playlist": "playlist", "playlists": "playlist",
+		"podcast": "podcast", "podcasts": "podcast", "show": "podcast", "episode": "podcast"}[word]
+	if k == "" {
+		return "", q
+	}
+	return k, strings.TrimSpace(rest)
+}
+
+// fold is a name for comparing: lower case, no "the ", no punctuation.
+func fold(s string) string {
+	s = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(s)), "the ")
+	var b strings.Builder
+	for _, r := range s {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 func (p *plugin) playlist(ctx context.Context, id string, off int) (sdk.Page, error) {

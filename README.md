@@ -4,6 +4,14 @@ A player plugin for [YAAP Radio](https://github.com/JMThomas00/yaap): your Spoti
 (**Spotify** search and your **Liked songs**, Ctrl+L then `[` / `]`), and in requests
 (`/play Teardrop by Massive Attack from Spotify`; a request that isn't on your shelf comes from Spotify first).
 
+**Whole albums, playlists, artists and podcasts:** in the browser, `p` adds the highlighted one to the end of your
+queue, `s` adds it shuffled, `P` / `S` replace the queue with it (an artist is their albums, oldest first; a podcast
+is its newest episode). Search can say what it's after: `/artist tool`, `/album mezzanine`, `/song teardrop`,
+`/playlist chill`, `/podcast darknet` (only that kind, paging further into it). `r` refreshes a page; New episodes
+refreshes itself while it's on screen. **Playlists:** `/save Late Night` (or ask the DJ in chat) saves the queue
+as a new playlist in your Spotify; `/play playlist Candles and Compiles` (or "put on my Candles and Compiles
+playlist") plays one of yours. Saving needs the "making playlists" permission: Sign in again once (it asks).
+
 **How a Spotify song airs:** YAAP can't mix Spotify's audio (and Spotify's terms don't allow it), so the station
 hands over: the DJ's break plays, the station goes quiet, the song plays in the Spotify app on this computer (opened
 if it isn't running), and the moment it ends the plugin pauses Spotify (so it doesn't carry on into its own picks)

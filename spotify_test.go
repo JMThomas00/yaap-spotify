@@ -54,6 +54,18 @@ func (f *fakeSpotify) handler(t *testing.T) http.Handler {
 			fmt.Fprintf(w, `{"tracks": {"items": [%s]}}`, tr)
 		case "/v1/me/tracks":
 			fmt.Fprintf(w, `{"items": [{"track": %s}, {"track": {"id": "2", "uri": "spotify:track:2", "name": "Roads", "duration_ms": 304000, "artists": [{"name": "Portishead"}], "album": {"name": "Dummy"}}}], "next": ""}`, tr)
+		case "/v1/me/playlists":
+			var b map[string]any
+			json.NewDecoder(r.Body).Decode(&b)
+			fmt.Fprintf(w, `{"id": "P1", "name": %q}`, b["name"])
+		case "/v1/playlists/P1/items":
+			var b struct {
+				URIs []string `json:"uris"`
+			}
+			json.NewDecoder(r.Body).Decode(&b)
+			f.calls = append(f.calls, "items "+strings.Join(b.URIs, ","))
+			w.WriteHeader(201)
+			fmt.Fprint(w, `{"snapshot_id": "s"}`)
 		case "/v1/me/player/devices":
 			fmt.Fprint(w, `{"devices": [{"id": "phone", "name": "Pixel", "type": "Smartphone"}, {"id": "pc", "name": "Sequoia", "type": "Computer"}]}`)
 		case "/v1/me/player/play":
@@ -134,6 +146,15 @@ func TestSignInSearchAndPlay(t *testing.T) {
 		t.Fatalf("liked songs, narrowed by the words: %+v", liked)
 	}
 
+	pl, err := p.makePlaylist(ctx, sdk.PlaylistRequest{Action: "create", Name: "Late Night", IDs: []string{"spotify:track:1", "/music/local.flac", "spotify:episode:9"}})
+	if err != nil || pl.Added != 2 || pl.Playlist.ID != "spotify:playlist:P1" || pl.Playlist.Title != "Late Night" {
+		t.Fatalf("a playlist from the queue (Spotify's songs and episodes only): %+v %v", pl, err)
+	}
+	f.mu.Lock()
+	if !strings.Contains(strings.Join(f.calls, "\n"), "items spotify:track:1,spotify:episode:9") {
+		t.Errorf("the songs go onto it: %v", f.calls)
+	}
+	f.mu.Unlock()
 	if _, err := p.player(ctx, sdk.PlayerRequest{Action: "play", ID: "spotify:track:1"}); err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +198,16 @@ func TestMissingScopes(t *testing.T) {
 		t.Errorf("every scope: %q", m)
 	}
 	old := "playlist-read-private streaming playlist-read-collaborative user-modify-playback-state user-library-read user-read-playback-state user-read-currently-playing user-read-private"
-	if m := missingScopes(old); m != "your followed artists, recently played" {
+	if m := missingScopes(old); m != "your followed artists, recently played, making playlists" {
 		t.Errorf("an older sign-in: %q", m)
+	}
+}
+
+func TestQualifier(t *testing.T) {
+	for in, want := range map[string][2]string{"/artist radiohead": {"artist", "radiohead"}, "album: ok computer": {"album", "ok computer"},
+		"/song creep": {"song", "creep"}, "re: stacks": {"", "re: stacks"}, "/nope x": {"", "/nope x"}, "massive attack": {"", "massive attack"}} {
+		if k, r := qualifier(in); k != want[0] || r != want[1] {
+			t.Errorf("qualifier(%q) = %q, %q", in, k, r)
+		}
 	}
 }

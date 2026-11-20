@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -30,7 +31,7 @@ var (
 )
 
 const scopes = "streaming user-follow-read user-read-recently-played user-read-playback-state user-modify-playback-state user-read-currently-playing user-library-read " +
-	"playlist-read-private playlist-read-collaborative user-read-private"
+	"playlist-read-private playlist-read-collaborative user-read-private playlist-modify-private playlist-modify-public"
 
 type token struct {
 	Access  string    `json:"access_token"`
@@ -217,9 +218,12 @@ func (c *client) signOut() {
 	c.save()
 }
 
-// api calls the Web API; out may be nil. 204 is fine; 401 once retries with a fresh token.
+// api calls the Web API; out may be nil. 204 is fine; 401 once retries with a fresh token; 429 (too many
+// requests: development mode's allowance is small, and a whole artist is many calls) waits as long as Spotify
+// says (up to 20 s at a time, a minute in all) and tries again.
 func (c *client) api(ctx context.Context, method, path string, body, out any) error {
-	for try := 0; try < 2; try++ {
+	waited := time.Duration(0)
+	for try := 0; try < 8; try++ {
 		tok, err := c.access()
 		if err != nil {
 			return err
@@ -250,6 +254,21 @@ func (c *client) api(ctx context.Context, method, path string, body, out any) er
 				c.tok.Expires = time.Time{}
 			}
 			c.mu.Unlock()
+			continue
+		case res.StatusCode == 429 && waited < time.Minute:
+			wait := 2 * time.Second
+			if s, err := strconv.Atoi(res.Header.Get("Retry-After")); err == nil && s > 0 {
+				wait = time.Duration(s) * time.Second
+			}
+			if wait > 20*time.Second {
+				return errors.New("Spotify: too many requests just now (it asks to wait " + wait.String() + "); try again in a bit")
+			}
+			select {
+			case <-time.After(wait):
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			waited += wait
 			continue
 		case res.StatusCode == 204 || res.StatusCode == 202:
 			return nil
