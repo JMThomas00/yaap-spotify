@@ -254,3 +254,15 @@ func TestPlayFromTheAlbumAndCutAtTheEnd(t *testing.T) {
 		t.Errorf("cut at its length: %d bytes of %d, ended %v", got, want, sg.ended)
 	}
 }
+
+func TestSearchingAnArtistsNameOrItsStart(t *testing.T) {
+	for _, c := range []struct {
+		name, q string
+		want    bool
+	}{{"Boards of Canada", "Boards  of  Canada", true}, {"Boards of Canada", "boards", true},
+		{"The xx", "xx", true}, {"Tool", "tool", true}, {"Toolroom", "too", false}, {"Bonobo", "Kiara", false}} {
+		if got := namedBy(c.name, c.q); got != c.want {
+			t.Errorf("namedBy(%q, %q) = %v", c.name, c.q, got)
+		}
+	}
+}

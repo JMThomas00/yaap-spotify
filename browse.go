@@ -373,7 +373,7 @@ func (p *plugin) searchPage(ctx context.Context, q string, pg int) (sdk.Page, er
 		}
 	}
 	secs := []sdk.Section{songs, artists, albums, lists, shows}
-	if kind == "" && len(artists.Items) > 0 && fold(artists.Items[0].Title) == fold(q) { // you searched for an artist
+	if kind == "" && len(artists.Items) > 0 && namedBy(artists.Items[0].Title, q) { // you searched for an artist
 		secs = []sdk.Section{artists, albums, songs, lists, shows}
 	} else if kind == "" && len(albums.Items) > 0 && fold(albums.Items[0].Title) == fold(q) {
 		secs = []sdk.Section{albums, songs, artists, lists, shows}
@@ -406,6 +406,13 @@ func qualifier(q string) (kind, rest string) {
 }
 
 // fold is a name for comparing: lower case, no "the ", no punctuation.
+// namedBy: q is the name, or the start of it ("boards" for Boards of Canada; at least four letters, so "the"
+// or "a" doesn't count).
+func namedBy(name, q string) bool {
+	n, f := fold(name), fold(q)
+	return f != "" && (n == f || (len(f) >= 4 && strings.HasPrefix(n, f)))
+}
+
 func fold(s string) string {
 	s = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(s)), "the ")
 	var b strings.Builder
@@ -503,7 +510,7 @@ func (p *plugin) artist(ctx context.Context, id string, pg int) (sdk.Page, error
 		disc.Items = append(disc.Items, al.item())
 	}
 	if pg > 0 { // more albums: the same section, further on
-		return sdk.Page{Sections: []sdk.Section{{ID: "songs", Title: "Popular"}, disc}}, nil
+		return sdk.Page{Sections: []sdk.Section{disc, {ID: "songs", Title: "Popular"}}}, nil
 	}
 	var a struct {
 		Name   string  `json:"name"`
@@ -530,7 +537,7 @@ func (p *plugin) artist(ctx context.Context, id string, pg int) (sdk.Page, error
 		}
 	}
 	return sdk.Page{Title: a.Name, Subtitle: plural(res.Total, "album & single", "albums & singles"), Art: art(a.Images),
-		Sections: []sdk.Section{pop, disc}}, nil
+		Sections: []sdk.Section{disc, pop}}, nil // albums first (artist > albums > songs), Popular one Tab away
 }
 
 func (p *plugin) showPage(ctx context.Context, id string, off int) (sdk.Page, error) {
