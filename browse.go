@@ -11,6 +11,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"sort"
@@ -222,9 +223,11 @@ func (p *plugin) browse(ctx context.Context, r sdk.BrowseRequest) (sdk.Page, err
 				Name   string  `json:"name"`
 				Images []image `json:"images"`
 				Owner  struct {
+					ID   string `json:"id"`
 					Name string `json:"display_name"`
 				} `json:"owner"`
-				Items struct {
+				Collaborative bool `json:"collaborative"`
+				Items         struct {
 					Total int `json:"total"`
 				} `json:"items"`
 				Tracks struct {
@@ -238,10 +241,15 @@ func (p *plugin) browse(ctx context.Context, r sdk.BrowseRequest) (sdk.Page, err
 			return sdk.Page{}, err
 		}
 		sec := sdk.Section{ID: "playlists", Title: "Playlists", Total: res.Total, More: res.Next != ""}
+		me := p.myID(ctx)
 		for _, x := range res.Items {
 			n := max(x.Items.Total, x.Tracks.Total)
+			note := fmt.Sprintf("%d songs", n)
+			if me != "" && x.Owner.ID != me && !x.Collaborative {
+				note += " · someone else's: Spotify won't share its songs"
+			}
 			sec.Items = append(sec.Items, sdk.Item{ID: "spotify:playlist:" + x.ID, Kind: "playlist", Title: x.Name,
-				Artist: x.Owner.Name, Art: art(x.Images), Open: "playlist/" + x.ID, Note: fmt.Sprintf("%d songs", n)})
+				Artist: x.Owner.Name, Art: art(x.Images), Open: "playlist/" + x.ID, Note: note})
 		}
 		return sdk.Page{Title: "Playlists", Subtitle: fmt.Sprintf("%d", res.Total), Sections: []sdk.Section{sec}}, nil
 	case "playlist":
@@ -445,6 +453,9 @@ func (p *plugin) playlist(ctx context.Context, id string, off int) (sdk.Page, er
 		Next  string `json:"next"`
 	}
 	if err := p.c.api(ctx, "GET", fmt.Sprintf("/playlists/%s/items?limit=%d&offset=%d", id, pageSize, off), nil, &res); err != nil {
+		if strings.Contains(err.Error(), "Forbidden") {
+			return sdk.Page{}, errNotYours
+		}
 		return sdk.Page{}, err
 	}
 	sec := sdk.Section{ID: "songs", Title: "Songs", Total: res.Total, More: res.Next != ""}
@@ -657,4 +668,30 @@ func plural(n int, one, many string) string {
 		return "1 " + one
 	}
 	return fmt.Sprintf("%d %s", n, many)
+}
+
+// errNotYours: Spotify gives apps like this one the songs of playlists you made or collaborate on, never anyone
+// else's (checked 2026-12: every playlist of someone else's answers 403, even ones you follow; its name still comes).
+var errNotYours = errors.New("Spotify only shares the songs of playlists you made (or collaborate on), not someone " +
+	"else's. To play this one here, copy it in Spotify: open it, select all its songs (Ctrl+A), right-click → " +
+	"Add to playlist → New playlist")
+
+// myID is your Spotify user id (asked once; "" when Spotify doesn't answer).
+func (p *plugin) myID(ctx context.Context) string {
+	p.mu.Lock()
+	id := p.me
+	p.mu.Unlock()
+	if id != "" {
+		return id
+	}
+	var me struct {
+		ID string `json:"id"`
+	}
+	if p.c.api(ctx, "GET", "/me", nil, &me) != nil {
+		return ""
+	}
+	p.mu.Lock()
+	p.me = me.ID
+	p.mu.Unlock()
+	return me.ID
 }

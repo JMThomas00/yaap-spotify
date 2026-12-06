@@ -27,6 +27,7 @@ type plugin struct {
 	settings map[string]string
 	playing  string             // the track the station handed over, while it plays
 	cancel   context.CancelFunc // its watcher
+	me       string             // your Spotify user id, once asked
 }
 
 func main() {

@@ -284,7 +284,12 @@ func (s *spot) event(e map[string]string) {
 		cur.mu.Lock()
 		started := cur.started // a "stopped" for the song before can arrive just as this one starts
 		cur.mu.Unlock()
-		if started && (uri == "" || uri == cur.uri) {
+		// This very song (by its uri) ends it even before any sound: an unplayable song used to hold the station
+		// silent at 0:00 until someone skipped it. With no uri, only once it has started.
+		if (uri != "" && uri == cur.uri) || (started && uri == "") {
+			if !started {
+				sdk.Log("%s: %s before any sound", cur.uri, ev)
+			}
 			s.endSong(cur)
 		}
 	}
@@ -296,6 +301,12 @@ func (s *spot) endSong(cur *song) {
 	cur.mu.Unlock()
 	cur.poke()
 	go func() { // Spotify stays put: no carrying on into its own picks
+		s.mu.Lock()
+		newer := s.cur != nil && s.cur != cur
+		s.mu.Unlock()
+		if newer { // the next song has started already: a late pause would silence it
+			return
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		_ = s.p.c.api(ctx, "PUT", "/me/player/pause?device_id="+url.QueryEscape(s.device()), nil, nil)
@@ -482,7 +493,8 @@ func (s *spot) servePlay(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	fl, _ := w.(http.Flusher)
-	quiet := time.Time{} // after the end: when the sound last came
+	quiet := time.Time{}               // after the end: when the sound last came
+	asked, warned := time.Now(), false // no sound 12 s after asking: said in the log (the station gives up at 15)
 	for {
 		sg.mu.Lock()
 		chunks := sg.chunks
@@ -494,6 +506,13 @@ func (s *spot) servePlay(w http.ResponseWriter, r *http.Request) {
 				s.endSong(sg)
 				return
 			}
+		}
+		if !warned && quiet.IsZero() && len(chunks) == 0 && time.Since(asked) > 12*time.Second {
+			warned = true
+			s.mu.Lock()
+			last := s.lastErr
+			s.mu.Unlock()
+			sdk.Log("no sound from librespot for %s after 12 s (its last warning: %s)", uri, orStr(last, "none"))
 		}
 		if len(chunks) > 0 {
 			quiet = time.Now()
