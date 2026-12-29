@@ -31,7 +31,7 @@ var (
 )
 
 const scopes = "streaming user-follow-read user-read-recently-played user-read-playback-state user-modify-playback-state user-read-currently-playing user-library-read " +
-	"playlist-read-private playlist-read-collaborative user-read-private playlist-modify-private playlist-modify-public"
+	"playlist-read-private playlist-read-collaborative user-read-private playlist-modify-private playlist-modify-public user-library-modify user-follow-modify"
 
 type token struct {
 	Access  string    `json:"access_token"`

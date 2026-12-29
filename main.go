@@ -41,7 +41,7 @@ func main() {
 			p.c = newClient(h.DataDir)
 			p.apply(h.Settings)
 			p.mode = orStr(h.Settings["plays"], "yaap")
-			provides := []string{"search", "player", "auth", "browse", "playlist"}
+			provides := []string{"search", "player", "auth", "browse", "playlist", "library"}
 			if p.mode == "yaap" { // songs are resolved to their sound (librespot) and played by the station itself
 				p.sp = newSpot(p, h.DataDir)
 				if err := p.sp.serve(); err != nil {
@@ -68,6 +68,7 @@ func main() {
 		Player:   p.player,
 		Auth:     p.auth,
 		Playlist: p.makePlaylist,
+		Library:  p.library,
 	})
 }
 
@@ -501,7 +502,8 @@ func missingScopes(have string) string {
 	}
 	names := map[string]string{"user-follow-read": "your followed artists", "user-read-recently-played": "recently played",
 		"streaming": "playing", "user-library-read": "your library", "playlist-read-private": "your playlists",
-		"playlist-modify-private": "making playlists", "playlist-modify-public": "making playlists"}
+		"playlist-modify-private": "making playlists", "playlist-modify-public": "making playlists",
+		"user-library-modify": "liking and saving", "user-follow-modify": "following artists"}
 	var out []string
 	said := map[string]bool{}
 	for _, s := range strings.Fields(scopes) {

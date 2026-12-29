@@ -12,6 +12,11 @@ refreshes itself while it's on screen. **Playlists:** `/save Late Night` (or ask
 as a new playlist in your Spotify; `/play playlist Candles and Compiles` (or "put on my Candles and Compiles
 playlist") plays one of yours. Saving needs the "making playlists" permission: Sign in again once (it asks).
 
+**Liking, saving, following:** in the browser, `f` likes the highlighted song, saves an album, playlist or podcast
+to your library, or follows an artist (`f` again undoes it); a ♥ marks what's in your library. On the main screen
+`Alt+S` (or `/like`) likes the song on the air, and a ♥ shows beside NOW PLAYING. Sign in again once for the
+"liking and saving" and "following artists" permissions (Spotify's `/me/library`, since February 2026).
+
 **How a Spotify song airs:** YAAP can't mix Spotify's audio (and Spotify's terms don't allow it), so the station
 hands over: the DJ's break plays, the station goes quiet, the song plays in the Spotify app on this computer (opened
 if it isn't running), and the moment it ends the plugin pauses Spotify (so it doesn't carry on into its own picks)

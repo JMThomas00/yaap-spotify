@@ -198,7 +198,7 @@ func TestMissingScopes(t *testing.T) {
 		t.Errorf("every scope: %q", m)
 	}
 	old := "playlist-read-private streaming playlist-read-collaborative user-modify-playback-state user-library-read user-read-playback-state user-read-currently-playing user-read-private"
-	if m := missingScopes(old); m != "your followed artists, recently played, making playlists" {
+	if m := missingScopes(old); m != "your followed artists, recently played, making playlists, liking and saving, following artists" {
 		t.Errorf("an older sign-in: %q", m)
 	}
 }
